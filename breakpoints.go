@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -17,10 +18,14 @@ type wireLoc struct {
 	line uint32
 }
 
-type bpMember struct {
-	clientPath string
-	bpID       int
-	respLine   int
+// HitBreakpoint is a client breakpoint at the location of a pause.
+type HitBreakpoint struct {
+	// ID is the ID that SetFileBreakpoints returned.
+	ID int
+	// ClientPath is the path that the client used for the file.
+	ClientPath string
+	// Line is the line in the numbering of the client.
+	Line int
 }
 
 type clientBPEntry struct {
@@ -33,23 +38,28 @@ type clientBPEntry struct {
 
 type bpSnapshot struct {
 	revision  uint64
-	byWireLoc map[wireLoc][]bpMember
+	byWireLoc map[wireLoc][]HitBreakpoint
 }
 
-// A pause may arrive while a replacement is on the wire. Keep the two
-// possible memberships and consult this exact publication's result when
-// the outbox delivers the stop, even if later requests have completed.
-type breakpointHit struct {
-	previous []bpMember
-	retained []bpMember
+// BreakpointHit holds the breakpoints of a pause. The zero value has none.
+//
+// A pause may arrive while a replacement is on the wire. It keeps the two
+// possible memberships and consults this exact publication's result when
+// the stop is delivered, even if later requests have completed.
+type BreakpointHit struct {
+	previous []HitBreakpoint
+	retained []HitBreakpoint
 	accepted *atomic.Bool
 }
 
-func (hit breakpointHit) members() []bpMember {
+// Breakpoints returns the breakpoints that caused the pause. The result can change
+// while a replacement of the breakpoints is on its way to Bazel, so call it once,
+// when the client is told about the pause. The caller owns the slice.
+func (hit BreakpointHit) Breakpoints() []HitBreakpoint {
 	if hit.accepted != nil && hit.accepted.Load() {
-		return hit.retained
+		return slices.Clone(hit.retained)
 	}
-	return hit.previous
+	return slices.Clone(hit.previous)
 }
 
 // A hit confirms one logical breakpoint at one server location. A change
@@ -331,16 +341,16 @@ func (c *BreakpointCoordinator) Republish(ctx context.Context) error {
 
 // AttributeHit records the location in wire order without waiting for
 // publication. Only acknowledged breakpoints are eligible for a hit.
-func (c *BreakpointCoordinator) AttributeHit(loc *ProtoLocation) breakpointHit {
+func (c *BreakpointCoordinator) AttributeHit(loc *ProtoLocation) BreakpointHit {
 	if loc == nil {
-		return breakpointHit{}
+		return BreakpointHit{}
 	}
 	c.hitMu.Lock()
 	defer c.hitMu.Unlock()
 	wl := wireLoc{path: loc.Path, line: loc.LineNumber}
-	hit := breakpointHit{previous: c.acked.byWireLoc[wl]}
+	hit := BreakpointHit{previous: c.acked.byWireLoc[wl]}
 	for _, member := range hit.previous {
-		c.confirmed[bpObservation{member.bpID, wl}] = true
+		c.confirmed[bpObservation{member.ID, wl}] = true
 	}
 	if p := c.pending; p != nil {
 		// A later acknowledgement cannot prove the server had applied
@@ -349,12 +359,12 @@ func (c *BreakpointCoordinator) AttributeHit(loc *ProtoLocation) breakpointHit {
 		hit.accepted = p.accepted
 		active := make(map[int]bool, len(hit.previous))
 		for _, member := range hit.previous {
-			active[member.bpID] = true
+			active[member.ID] = true
 		}
 		for _, member := range p.snapshot.byWireLoc[wl] {
-			if active[member.bpID] {
+			if active[member.ID] {
 				hit.retained = append(hit.retained, member)
-				p.hits[bpObservation{member.bpID, wl}] = true
+				p.hits[bpObservation{member.ID, wl}] = true
 			}
 		}
 	}
@@ -388,7 +398,7 @@ func (c *BreakpointCoordinator) publishLocked(ctx context.Context) error {
 	// same ID. AttributeHit updates both sets until Bazel replies.
 	for loc, members := range snap.byWireLoc {
 		for _, member := range members {
-			hit := bpObservation{member.bpID, loc}
+			hit := bpObservation{member.ID, loc}
 			if c.confirmed[hit] {
 				publication.hits[hit] = true
 			}
@@ -421,7 +431,7 @@ func (c *BreakpointCoordinator) publishLocked(ctx context.Context) error {
 }
 
 func (c *BreakpointCoordinator) buildSnapshotLocked(rev uint64) *bpSnapshot {
-	byLoc := make(map[wireLoc][]bpMember)
+	byLoc := make(map[wireLoc][]HitBreakpoint)
 
 	clientPaths := make([]string, 0, len(c.byClientFile))
 	for p := range c.byClientFile {
@@ -431,10 +441,10 @@ func (c *BreakpointCoordinator) buildSnapshotLocked(rev uint64) *bpSnapshot {
 
 	for _, cp := range clientPaths {
 		for _, entry := range c.byClientFile[cp] {
-			member := bpMember{
-				clientPath: entry.clientPath,
-				bpID:       entry.id,
-				respLine:   entry.respLine,
+			member := HitBreakpoint{
+				ID:         entry.id,
+				ClientPath: entry.clientPath,
+				Line:       entry.respLine,
 			}
 			for _, serverPath := range entry.candidates {
 				wl := wireLoc{path: serverPath, line: entry.line1}
