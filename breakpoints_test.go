@@ -65,13 +65,13 @@ func TestBreakpointIdentityAndPendingHit(t *testing.T) {
 	if first.err != nil {
 		t.Fatal(first.err)
 	}
-	members := c.AttributeHit(&ProtoLocation{Path: "/test.bzl", LineNumber: 10}).members()
-	if len(members) != 1 || members[0].bpID != first.b[0].Id {
+	members := c.AttributeHit(&ProtoLocation{Path: "/test.bzl", LineNumber: 10}).Breakpoints()
+	if len(members) != 1 || members[0].ID != first.b[0].Id {
 		t.Fatalf("hit: %+v", members)
 	}
 	seq, done = publish("/test.bzl", 10, 20)
 	hit := c.AttributeHit(&ProtoLocation{Path: "/test.bzl", LineNumber: 20})
-	if pending := hit.members(); len(pending) != 0 {
+	if pending := hit.Breakpoints(); len(pending) != 0 {
 		t.Fatalf("premature confirmation: %+v", pending)
 	}
 	reply(seq, false)
@@ -82,7 +82,7 @@ func TestBreakpointIdentityAndPendingHit(t *testing.T) {
 	if next.b[0].Id != first.b[0].Id || !next.b[0].Verified {
 		t.Fatalf("lost verified identity: first=%+v next=%+v", first.b, next.b)
 	}
-	if pending := hit.members(); len(pending) != 0 || next.b[1].Verified {
+	if pending := hit.Breakpoints(); len(pending) != 0 || next.b[1].Verified {
 		t.Errorf("acknowledgement credited a new line for a prior stop: hit=%+v response=%+v", pending, next.b)
 	}
 
@@ -96,14 +96,14 @@ func TestBreakpointIdentityAndPendingHit(t *testing.T) {
 		if (alias.err != nil) != reject {
 			t.Fatalf("alias reject=%t: %v", reject, alias.err)
 		}
-		if members := early.members(); len(members) != 1 || members[0].bpID != first.b[0].Id {
+		if members := early.Breakpoints(); len(members) != 1 || members[0].ID != first.b[0].Id {
 			t.Fatalf("early hit credited a pending alias: %+v", members)
 		}
 		if !reject {
 			if alias.b[0].Verified {
 				t.Fatalf("alias verified by earlier stop: %+v", alias.b)
 			}
-			after := c.AttributeHit(&ProtoLocation{Path: "/test.bzl", LineNumber: 10}).members()
+			after := c.AttributeHit(&ProtoLocation{Path: "/test.bzl", LineNumber: 10}).Breakpoints()
 			if len(after) != 2 {
 				t.Fatalf("post-ack hit should cover both aliases: %+v", after)
 			}
@@ -115,7 +115,7 @@ func TestBreakpointIdentityAndPendingHit(t *testing.T) {
 	if cleared := <-done; cleared.err != nil {
 		t.Fatal(cleared.err)
 	}
-	if members := retiredHit.members(); len(members) != 0 {
+	if members := retiredHit.Breakpoints(); len(members) != 0 {
 		t.Fatalf("confirmed removal attributed retired IDs: %+v", members)
 	}
 }
@@ -242,7 +242,7 @@ func TestBreakpointReplacementUnsupportedAndRollback(t *testing.T) {
 	if got[0].Id != initial[0].Id {
 		t.Fatalf("identity changed: %+v -> %+v", initial, got)
 	}
-	if members := coordinator.AttributeHit(&ProtoLocation{Path: "/a.bzl", LineNumber: 15}).members(); len(members) != 1 || members[0].bpID != got[5].Id {
+	if members := coordinator.AttributeHit(&ProtoLocation{Path: "/a.bzl", LineNumber: 15}).Breakpoints(); len(members) != 1 || members[0].ID != got[5].Id {
 		t.Fatalf("hit %+v", members)
 	}
 	_, wire, err = publish("/a.bzl", []dap.SourceBreakpoint{{Line: 30}}, true)
@@ -283,7 +283,7 @@ func TestBreakpointReplacementUnsupportedAndRollback(t *testing.T) {
 	if err := <-clearDone; err != nil {
 		t.Fatal(err)
 	}
-	if members := pending.members(); len(members) != 0 {
+	if members := pending.Breakpoints(); len(members) != 0 {
 		t.Fatalf("confirmed removal attributed retired IDs: %+v", members)
 	}
 }
