@@ -69,6 +69,10 @@ func TestBreakpointIdentityAndPendingHit(t *testing.T) {
 	if len(members) != 1 || members[0].ID != first.b[0].Id {
 		t.Fatalf("hit: %+v", members)
 	}
+	members[0].ID = -1
+	if again := c.AttributeHit(&ProtoLocation{Path: "/test.bzl", LineNumber: 10}).Breakpoints(); again[0].ID != first.b[0].Id {
+		t.Fatalf("a caller changed the coordinator's breakpoints: %+v", again)
+	}
 	seq, done = publish("/test.bzl", 10, 20)
 	hit := c.AttributeHit(&ProtoLocation{Path: "/test.bzl", LineNumber: 20})
 	if pending := hit.Breakpoints(); len(pending) != 0 {

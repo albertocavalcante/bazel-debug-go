@@ -53,8 +53,8 @@ type BreakpointHit struct {
 }
 
 // Breakpoints returns the breakpoints that caused the pause. The result can change
-// while a replacement of the breakpoints is on its way to Bazel, so call it when
-// the client is told about the pause, not before. The caller owns the slice.
+// while a replacement of the breakpoints is on its way to Bazel, so call it once,
+// when the client is told about the pause. The caller owns the slice.
 func (hit BreakpointHit) Breakpoints() []HitBreakpoint {
 	if hit.accepted != nil && hit.accepted.Load() {
 		return slices.Clone(hit.retained)
