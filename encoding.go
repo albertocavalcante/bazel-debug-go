@@ -9,6 +9,10 @@ import (
 // character, and the debug protocol carries it in that form: "é" arrives as
 // "Ã©", and Bazel compares the paths we send against that spelling. These two
 // functions convert where messages are written and read.
+//
+// Bazel's development branch converts on its side instead. Reading such a server
+// still works, and breakpoints are sent in both spellings, but non-ASCII text in
+// expressions and statements reaches it encoded twice.
 
 // toBazelString spells each byte of s as one character.
 func toBazelString(s string) string {

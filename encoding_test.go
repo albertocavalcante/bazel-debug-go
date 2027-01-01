@@ -28,15 +28,16 @@ func TestRequestStringsUseBazelEncoding(t *testing.T) {
 		}}}},
 		{Evaluate: &bazeldebug.EvaluateRequest{ThreadID: 1, Statement: expr}},
 	}
-	want := [][]string{{path, expr}, {expr}}
+	// The plain path is sent too, for servers that convert strings themselves.
+	want := [][]string{{latin1(path), path, latin1(expr)}, {latin1(expr)}}
 	for i, req := range reqs {
 		b, err := bazeldebug.MarshalDebugRequest(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, s := range want[i] {
-			if !bytes.Contains(b, []byte(latin1(s))) {
-				t.Errorf("request %d does not carry %q in Bazel's encoding: %q", i, s, b)
+			if !bytes.Contains(b, []byte(s)) {
+				t.Errorf("request %d does not carry %q: %q", i, s, b)
 			}
 		}
 	}
@@ -65,5 +66,21 @@ func TestEventStringsUseBazelEncoding(t *testing.T) {
 		if got.Error.Message != tc.want {
 			t.Errorf("wire %q decoded as %q, want %q", tc.wire, got.Error.Message, tc.want)
 		}
+	}
+}
+
+func TestPausedLocationUsesBazelEncoding(t *testing.T) {
+	const path = "/tmp/ws/josé/defs.bzl"
+	field := func(num protowire.Number, data []byte) []byte {
+		return protowire.AppendBytes(protowire.AppendTag(nil, num, protowire.BytesType), data)
+	}
+	location := field(1, []byte(latin1(path)))
+	paused := field(1, field(4, location))
+	got, err := bazeldebug.UnmarshalDebugEvent(field(bazeldebug.FieldThreadPaused, paused))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := got.ThreadPaused.Thread.Location.Path; p != path {
+		t.Errorf("paused at %q, want %q", p, path)
 	}
 }
