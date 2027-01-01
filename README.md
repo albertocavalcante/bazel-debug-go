@@ -17,6 +17,17 @@ Extracted from [`albertocavalcante/sky`](https://github.com/albertocavalcante/sk
 - **Path resolver (`pathresolver.go`)**: Translates between editor paths and Bazel execroot/external/workspace paths (`ToServerCandidates`, `ToClientSource`), built on [`dap-go/pathmap`](https://github.com/albertocavalcante/dap-go).
 - **Breakpoint coordinator (`breakpoints.go`)**: Bridges DAP `SetBreakpoints` requests and Bazel `SetBreakpointsRequest` updates with hit attribution.
 
+## Preparing source mappings
+
+A debugger can call `PrepareObservation` for a server path, then use the
+observation's `Preview` resolver to inspect sources without publishing a new
+output base. `SourceRoot` returns an editor-authorized root and relative name.
+Open that name with rooted I/O and check the file identity before reading it.
+After rechecking the paused worker under its own lock, the debugger can call
+`Commit` under that lock. If the observation is not accepted, discard results
+derived from its preview because a resolver update took precedence.
+An accepted commit can report no change when it confirms a provisional base.
+
 ## Development
 
 ```bash
