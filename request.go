@@ -105,7 +105,13 @@ func marshalSetBreakpointsRequest(r *SetBreakpointsRequest) ([]byte, error) {
 		if !utf8.ValidString(path) || !utf8.ValidString(bp.Expression) {
 			return nil, fmt.Errorf("%w: invalid breakpoint encoding", ErrMalformedMessage)
 		}
-		b = appendBytesField(b, 1, marshalProtoBreakpoint(&bp))
+		sent := toBazelString(path)
+		b = appendBytesField(b, 1, marshalProtoBreakpoint(&bp, sent))
+		// A server that converts strings itself matches only the plain path.
+		// Bazel compares paths exactly, so the other entry never matches.
+		if sent != path {
+			b = appendBytesField(b, 1, marshalProtoBreakpoint(&bp, path))
+		}
 	}
 	return b, nil
 }
@@ -120,7 +126,7 @@ func marshalContinueExecutionRequest(r *ContinueExecutionRequest) []byte {
 func marshalEvaluateRequest(r *EvaluateRequest) []byte {
 	var b []byte
 	b = appendVarintField(b, 1, uint64(r.ThreadID))
-	b = appendStringField(b, 2, r.Statement)
+	b = appendStringField(b, 2, toBazelString(r.Statement))
 	return b
 }
 
@@ -143,19 +149,19 @@ func marshalGetChildrenRequest(r *GetChildrenRequest) []byte {
 	return b
 }
 
-func marshalProtoLocation(l *ProtoLocation) []byte {
+func marshalProtoLocation(l *ProtoLocation, path string) []byte {
 	var b []byte
-	b = appendStringField(b, 1, l.Path)
+	b = appendStringField(b, 1, path)
 	b = appendVarintField(b, 2, uint64(l.LineNumber))
 	b = appendVarintField(b, 3, uint64(l.ColumnNumber))
 	return b
 }
 
-func marshalProtoBreakpoint(bp *ProtoBreakpoint) []byte {
+func marshalProtoBreakpoint(bp *ProtoBreakpoint, path string) []byte {
 	var b []byte
 	if bp.Location != nil {
-		b = appendBytesField(b, 1, marshalProtoLocation(bp.Location))
+		b = appendBytesField(b, 1, marshalProtoLocation(bp.Location, path))
 	}
-	b = appendStringField(b, 2, bp.Expression)
+	b = appendStringField(b, 2, toBazelString(bp.Expression))
 	return b
 }
