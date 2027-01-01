@@ -120,16 +120,34 @@ type Client struct {
 	readDone    chan struct{}
 	readErr     error // published to actorLoop by closing wireCh
 	closeMu     sync.Mutex
+	abortOnce   sync.Once
 	closeBudget time.Duration
 	closeRet    error
 
 	callbacks ClientCallbacks
 }
 
+// ClientOptions configures a client session.
+type ClientOptions struct {
+	// CancellationBudget bounds retirement after cancellation of a request whose
+	// outcome is uncertain. Non-positive values use DefaultCloseBudget. Close
+	// continues to use its explicit budget argument.
+	CancellationBudget time.Duration
+}
+
 // NewClient wraps an established TCP connection (or net.Pipe in tests) and
 // starts the dedicated readLoop -> wireCh -> actorLoop pipeline.
 func NewClient(conn net.Conn, callbacks ClientCallbacks) *Client {
-	return newClient(conn, callbacks, DefaultCloseBudget)
+	return NewClientWithOptions(conn, callbacks, ClientOptions{})
+}
+
+// NewClientWithOptions creates a client with the requested cancellation budget.
+func NewClientWithOptions(conn net.Conn, callbacks ClientCallbacks, opts ClientOptions) *Client {
+	budget := opts.CancellationBudget
+	if budget <= 0 {
+		budget = DefaultCloseBudget
+	}
+	return newClient(conn, callbacks, budget)
 }
 
 func newClient(conn net.Conn, callbacks ClientCallbacks, closeBudget time.Duration) *Client {
@@ -289,6 +307,8 @@ func (c *Client) writeRequest(ctx context.Context, payload []byte) error {
 
 // Close releases paused workers and closes the connection. One absolute
 // deadline covers acquiring the writer, clearing breakpoints, resuming and draining.
+// A nil error reports socket close success, not confirmation that Bazel resumed
+// every worker; the budget may expire before acknowledgements arrive.
 func (c *Client) Close(budget time.Duration) error {
 	_, err := c.retire(0, ErrClientClosed, budget)
 	return err
@@ -359,9 +379,22 @@ func (c *Client) writeDetach(req *DebugRequest) bool {
 	return err == nil && WriteDelimitedFrame(c.conn, raw) == nil
 }
 
+// Abort immediately retires a session whose transport or event delivery can no
+// longer be trusted. It closes the connection without the graceful breakpoint
+// clear and worker resume; release of Bazel workers is therefore uncertain.
+// It does not wait for the event actor and may be called from a callback.
+// The first terminal cause is retained; a nil cause means ErrClientClosed.
+// Repeated calls are safe, including alongside Close.
+func (c *Client) Abort(cause error) {
+	c.abortOnce.Do(func() {
+		c.transportBroken.Store(true)
+		c.markClosed(cause)
+		_ = c.conn.Close()
+	})
+}
+
 func (c *Client) failTransport(err error) {
-	c.markClosed(err)
-	_ = c.conn.Close()
+	c.Abort(err)
 }
 
 func (c *Client) markClosed(err error) {
