@@ -511,3 +511,173 @@ func TestDetachCatchesPauseAfterDrain(t *testing.T) {
 		}
 	})
 }
+
+func TestConfiguredCancellationBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		local, remote := net.Pipe()
+		defer func() { _ = remote.Close() }()
+		budget := 80 * time.Millisecond
+		c := NewClientWithOptions(local, ClientCallbacks{}, ClientOptions{CancellationBudget: budget})
+		defer func() { _ = c.Close(time.Second) }()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { _, err := c.Call(ctx, &DebugRequest{StartDebugging: &StartDebuggingRequest{}}); done <- err }()
+		if _, err := ReadDelimitedFrame(bufio.NewReader(remote)); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		cancel()
+		synctest.Wait()
+		time.Sleep(budget / 2)
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("retirement finished before budget: %v", err)
+		default:
+		}
+		time.Sleep(budget / 2)
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("result = %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("retirement exceeded configured budget")
+		}
+		if elapsed := time.Since(start); elapsed != budget {
+			t.Fatalf("retirement took %v, want %v", elapsed, budget)
+		}
+	})
+}
+
+func TestAbortFromCallbackRetiresPending(t *testing.T) {
+	local, remote := net.Pipe()
+	defer func() { _ = remote.Close() }()
+	cause := errors.New("event queue overflow")
+	disconnected := make(chan error, 1)
+	var client *Client
+	client = NewClientWithOptions(local, ClientCallbacks{
+		OnAsyncEvent: func(*DebugEvent) { client.Abort(cause) },
+		OnDisconnect: func(err error) { disconnected <- err },
+	}, ClientOptions{})
+	defer func() { _ = client.Close(time.Second) }()
+	pending := make(chan error, 1)
+	go func() {
+		_, err := client.Call(t.Context(), &DebugRequest{ListFrames: &ListFramesRequest{ThreadID: 1}})
+		pending <- err
+	}()
+	if _, err := ReadDelimitedFrame(bufio.NewReader(remote)); err != nil {
+		t.Fatal(err)
+	}
+	sendWire(t, remote, "d23e020801")
+	select {
+	case err := <-pending:
+		if !errors.Is(err, cause) {
+			t.Fatalf("pending cause = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("pending call stalled")
+	}
+	select {
+	case err := <-disconnected:
+		if !errors.Is(err, cause) {
+			t.Fatalf("disconnect cause = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("actor blocked in abort")
+	}
+	if _, err := client.Call(t.Context(), &DebugRequest{ListFrames: &ListFramesRequest{ThreadID: 1}}); !errors.Is(err, cause) {
+		t.Fatalf("subsequent cause = %v", err)
+	}
+	if _, err := remote.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("backend not released: %v", err)
+	}
+}
+
+func TestAbortInterruptsConcurrentGracefulClose(t *testing.T) {
+	c, remote := testPipe(t, ClientCallbacks{})
+	closed := make(chan error, 1)
+	go func() { closed <- c.Close(time.Second) }()
+	expectDetachRequest(t, bufio.NewReader(remote), 1, 0xaa)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() { defer wg.Done(); c.Abort(errors.New("queue failure")) }()
+	}
+	wg.Wait()
+	select {
+	case err := <-closed:
+		if err != nil && !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("close after abort: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("abort did not unblock graceful close")
+	}
+	select {
+	case <-c.ActorDone():
+	case <-time.After(time.Second):
+		t.Fatal("actor did not stop")
+	}
+	if _, err := c.Call(t.Context(), &DebugRequest{ListFrames: &ListFramesRequest{ThreadID: 1}}); !errors.Is(err, ErrClientClosed) {
+		t.Fatalf("first terminal cause was not retained: %v", err)
+	}
+}
+
+func TestClientOptionsDefaultsAndGracefulRelease(t *testing.T) {
+	for _, budget := range []time.Duration{0, -time.Second, 250 * time.Millisecond} {
+		t.Run(budget.String(), func(t *testing.T) {
+			local, remote := net.Pipe()
+			defer func() { _ = remote.Close() }()
+			c := NewClientWithOptions(local, ClientCallbacks{}, ClientOptions{CancellationBudget: budget})
+			want := budget
+			if want <= 0 {
+				want = DefaultCloseBudget
+			}
+			if c.closeBudget != want {
+				t.Fatalf("budget = %v, want %v", c.closeBudget, want)
+			}
+			done := make(chan error, 1)
+			go func() { done <- c.Close(time.Second) }()
+			reader := bufio.NewReader(remote)
+			expectDetachRequest(t, reader, 1, 0xaa)
+			expectDetachRequest(t, reader, 2, 0xb2)
+			sendWire(t, remote, "0801aa0600")
+			sendWire(t, remote, "0802b20600")
+			if err := <-done; err != nil {
+				t.Fatalf("graceful close: %v", err)
+			}
+			select {
+			case <-c.ActorDone():
+			case <-time.After(time.Second):
+				t.Fatal("actor did not stop")
+			}
+		})
+	}
+}
+
+func TestConcurrentAbortRetainsCause(t *testing.T) {
+	c, remote := testPipe(t, ClientCallbacks{})
+	cause := errors.New("queue overflow")
+	result := make(chan error, 1)
+	go func() {
+		_, err := c.Call(t.Context(), &DebugRequest{ListFrames: &ListFramesRequest{ThreadID: 1}})
+		result <- err
+	}()
+	if _, err := ReadDelimitedFrame(bufio.NewReader(remote)); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() { defer wg.Done(); c.Abort(cause) }()
+	}
+	wg.Wait()
+	if err := <-result; !errors.Is(err, cause) {
+		t.Fatalf("pending cause = %v", err)
+	}
+	if _, err := c.Call(t.Context(), &DebugRequest{ListFrames: &ListFramesRequest{ThreadID: 1}}); !errors.Is(err, cause) {
+		t.Fatalf("terminal cause = %v", err)
+	}
+}
