@@ -67,7 +67,7 @@ func NewPathResolver(cfg PathResolverConfig) *PathResolver {
 
 	repoMap := make(map[string]string, len(cfg.RepoMappings))
 	for k, v := range cfg.RepoMappings {
-		nk := strings.TrimPrefix(strings.TrimSpace(k), "@")
+		nk := strings.TrimLeft(strings.TrimSpace(k), "@")
 		nv := strings.TrimSpace(v)
 		if nk != "" && nv != "" {
 			repoMap[nk] = filepath.Clean(nv)

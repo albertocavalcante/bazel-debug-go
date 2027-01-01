@@ -333,3 +333,18 @@ func TestUnrelatedExternalPathCannotPinOutputBase(t *testing.T) {
 		})
 	}
 }
+
+// "@@" is how Bazel writes canonical repository names.
+func TestRepoMappingNamePrefixes(t *testing.T) {
+	root := t.TempDir()
+	local := filepath.Join(root, "rules_go")
+	base := filepath.Join(root, "ob")
+	want := filepath.Join(base, "external", "rules_go+", "go", "def.bzl")
+	for _, key := range []string{"rules_go+", "@rules_go+", "@@rules_go+", " @@rules_go+ "} {
+		r := NewPathResolver(PathResolverConfig{OutputBase: base, RepoMappings: map[string]string{key: local}})
+		got := r.ToServerCandidates(filepath.Join(local, "go", "def.bzl"))
+		if !slices.Contains(got, want) {
+			t.Errorf("key %q: candidates %v, want %q", key, got, want)
+		}
+	}
+}
