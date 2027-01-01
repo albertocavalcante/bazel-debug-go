@@ -29,7 +29,8 @@ func TestRequestStringsUseBazelEncoding(t *testing.T) {
 		{Evaluate: &bazeldebug.EvaluateRequest{ThreadID: 1, Statement: expr}},
 	}
 	// The plain path is sent too, for servers that convert strings themselves.
-	want := [][]string{{latin1(path), path, latin1(expr)}, {latin1(expr)}}
+	// So is the plain condition, in the entry with the plain path.
+	want := [][]string{{latin1(path), path, latin1(expr), expr}, {latin1(expr)}}
 	for i, req := range reqs {
 		b, err := bazeldebug.MarshalDebugRequest(req)
 		if err != nil {
