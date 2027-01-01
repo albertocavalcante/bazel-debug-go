@@ -77,7 +77,7 @@ func (f field) text() string {
 		f.err = fmt.Errorf("%w: invalid UTF-8 in field %d", ErrMalformedMessage, f.number)
 		return ""
 	}
-	return string(b)
+	return fromBazelString(string(b))
 }
 
 func message[T any](f field, visit func(*T, field)) *T {

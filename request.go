@@ -120,7 +120,7 @@ func marshalContinueExecutionRequest(r *ContinueExecutionRequest) []byte {
 func marshalEvaluateRequest(r *EvaluateRequest) []byte {
 	var b []byte
 	b = appendVarintField(b, 1, uint64(r.ThreadID))
-	b = appendStringField(b, 2, r.Statement)
+	b = appendStringField(b, 2, toBazelString(r.Statement))
 	return b
 }
 
@@ -145,7 +145,7 @@ func marshalGetChildrenRequest(r *GetChildrenRequest) []byte {
 
 func marshalProtoLocation(l *ProtoLocation) []byte {
 	var b []byte
-	b = appendStringField(b, 1, l.Path)
+	b = appendStringField(b, 1, toBazelString(l.Path))
 	b = appendVarintField(b, 2, uint64(l.LineNumber))
 	b = appendVarintField(b, 3, uint64(l.ColumnNumber))
 	return b
@@ -156,6 +156,6 @@ func marshalProtoBreakpoint(bp *ProtoBreakpoint) []byte {
 	if bp.Location != nil {
 		b = appendBytesField(b, 1, marshalProtoLocation(bp.Location))
 	}
-	b = appendStringField(b, 2, bp.Expression)
+	b = appendStringField(b, 2, toBazelString(bp.Expression))
 	return b
 }
