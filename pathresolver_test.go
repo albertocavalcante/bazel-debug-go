@@ -348,3 +348,14 @@ func TestRepoMappingNamePrefixes(t *testing.T) {
 		}
 	}
 }
+
+// A disk or folder named external may sit above the output base.
+func TestOutputBaseUnderExternalDirectory(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "external", "ob")
+	makeOutputTree(t, base, "rules_go+")
+	r := NewPathResolver(PathResolverConfig{})
+	got, changed := r.ObserveServerPath(filepath.Join(base, "external", "rules_go+", "go", "def.bzl"))
+	if !changed || got != base {
+		t.Fatalf("ObserveServerPath = (%q, %v), want %q", got, changed, base)
+	}
+}
