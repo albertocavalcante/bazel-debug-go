@@ -1,6 +1,7 @@
 package bazeldebug
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"unicode/utf8"
@@ -83,7 +84,7 @@ func (f field) text() string {
 func message[T any](f field, visit func(*T, field)) *T {
 	f.messages++
 	if f.messages > maxEventMessages {
-		f.err = fmt.Errorf("%w: too many nested messages", ErrMalformedMessage)
+		f.err = ErrTooManyMessages
 		return new(T)
 	}
 	v := new(T)
@@ -124,6 +125,11 @@ func UnmarshalDebugEvent(b []byte) (*DebugEvent, error) {
 			}
 		}
 	})
+	// The sequence number is zero here unless it preceded the payload, as
+	// protobuf serializers write it.
+	if errors.Is(d.err, ErrTooManyMessages) {
+		return nil, &OversizedEventError{SequenceNumber: ev.SequenceNumber}
+	}
 	if d.err != nil {
 		return nil, d.err
 	}

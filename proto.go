@@ -24,7 +24,25 @@ var (
 	ErrUnknownEventPayload = errors.New("unrecognized bazel DebugEvent payload variant")
 	// ErrMalformedMessage is returned when protobuf wire decoding fails.
 	ErrMalformedMessage = errors.New("malformed bazel debug protobuf message")
+	// ErrTooManyMessages is returned for an event with more nested values than
+	// this package decodes, such as the children of a very large list.
+	ErrTooManyMessages = errors.New("bazel debug event has too many nested messages")
 )
+
+// OversizedEventError reports an event holding more nested messages than this
+// package decodes. It matches [ErrTooManyMessages]. The frame itself was read,
+// so a reply (SequenceNumber != 0) fails only its own request.
+type OversizedEventError struct {
+	SequenceNumber int64
+}
+
+func (e *OversizedEventError) Error() string {
+	return fmt.Sprintf("%v: seq=%d", ErrTooManyMessages, e.SequenceNumber)
+}
+
+func (e *OversizedEventError) Unwrap() error {
+	return ErrTooManyMessages
+}
 
 // UnknownEventPayloadError is a structured error returned when a DebugEvent
 // contains an unrecognized oneof payload field number.
