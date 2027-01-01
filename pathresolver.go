@@ -430,10 +430,23 @@ type SourceMappingObservation struct {
 func (r *PathResolver) PrepareObservation(serverPath string) (*SourceMappingObservation, bool) {
 	r.mu.RLock()
 	revision := r.revision
+	lexical, resolved := r.outputBase, r.outputBaseResolved
 	r.mu.RUnlock()
 	snapshot, ok := r.prepareObservation(serverPath)
 	if !ok {
 		return nil, false
+	}
+	// Keep the configured spelling when a physical path confirms an alias.
+	// Build the same candidate directories for preview and publication.
+	if snapshot.resolved == resolved && snapshot.lexical != lexical {
+		rest, ok := matchSubpath(filepath.Clean(serverPath), filepath.Join(snapshot.lexical, "external"))
+		if !ok {
+			return nil, false
+		}
+		snapshot, ok = r.confirmOutputBase(lexical, rest)
+		if !ok || snapshot.resolved != resolved {
+			return nil, false
+		}
 	}
 	return &SourceMappingObservation{resolver: r, snapshot: snapshot, revision: revision}, true
 }
@@ -450,6 +463,7 @@ func (o *SourceMappingObservation) OutputBase() string { return o.snapshot.lexic
 // Commit publishes the candidate if no competing resolver update occurred.
 // accepted is false for a stale or already committed candidate. changed is
 // false when an accepted observation confirms the existing provisional base.
+// In that case the repository mappings are still refreshed.
 // A caller with its own state, such as a paused thread, must recheck that state
 // and call Commit under the same caller-owned lock.
 func (o *SourceMappingObservation) Commit() (changed, accepted bool) {
@@ -459,7 +473,9 @@ func (o *SourceMappingObservation) Commit() (changed, accepted bool) {
 	if r.revision != o.revision {
 		return false, false
 	}
-	return r.installOutputBaseLocked(o.snapshot, true)
+	// The revision check excludes a newer scan or explicit update. Publish
+	// exactly the previewed repositories even when confirming the same base.
+	return r.installOutputBaseLocked(o.snapshot, false)
 }
 
 // ObserveServerPath can recover an unknown or provisional output base from
