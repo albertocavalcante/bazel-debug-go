@@ -47,9 +47,12 @@ type ClientCallbacks struct {
 	OnDisconnect func(err error)
 }
 
+// wireEvent is a decoded event, or the failure of the call numbered seq.
 type wireEvent struct {
 	event *DebugEvent
 	size  int64
+	seq   int64
+	err   error
 }
 
 type callResult struct {
@@ -443,6 +446,15 @@ func (c *Client) readLoop() {
 		}
 		ev, err := UnmarshalDebugEvent(raw)
 		if err != nil {
+			// A reply that is too large to decode fails its own call; the
+			// stream is still framed. Any other failure ends the session.
+			var big *OversizedEventError
+			if errors.As(err, &big) && c.answersCall(big.SequenceNumber) {
+				if !c.enqueue(wireEvent{seq: big.SequenceNumber, err: err}) {
+					return
+				}
+				continue
+			}
 			c.readErr = err
 			return
 		}
@@ -491,20 +503,35 @@ func (c *Client) readLoop() {
 			}
 			continue
 		}
-		size := int64(len(raw))
-		if c.queuedBytes.Add(size) > maxQueuedBytes {
-			c.failTransport(ErrWireQueueOverflow)
-			return
-		}
-		select {
-		case c.wireCh <- wireEvent{event: ev, size: size}:
-		case <-c.closedCh:
-			c.queuedBytes.Add(-size)
-		default:
-			c.failTransport(ErrWireQueueOverflow)
+		if !c.enqueue(wireEvent{event: ev, size: int64(len(raw))}) {
 			return
 		}
 	}
+}
+
+// answersCall reports whether seq belongs to a request made by a caller, as
+// opposed to an unsolicited event or one of the teardown requests.
+func (c *Client) answersCall(seq int64) bool {
+	return seq != 0 && seq != c.clearSeq.Load() && seq != c.detachSeq.Load() && c.detachSeq.Load() == 0
+}
+
+// enqueue hands item to the actor. It reports false after failing the
+// transport because the queue is full.
+func (c *Client) enqueue(item wireEvent) bool {
+	size := item.size
+	if c.queuedBytes.Add(size) > maxQueuedBytes {
+		c.failTransport(ErrWireQueueOverflow)
+		return false
+	}
+	select {
+	case c.wireCh <- item:
+	case <-c.closedCh:
+		c.queuedBytes.Add(-size)
+	default:
+		c.failTransport(ErrWireQueueOverflow)
+		return false
+	}
+	return true
 }
 
 func (c *Client) actorLoop() {
@@ -515,6 +542,12 @@ func (c *Client) actorLoop() {
 		ev := item.event
 		if c.isClosed() {
 			// No events queued behind an uncertain mutation can be attributed safely.
+			continue
+		}
+		if item.err != nil {
+			if pc := c.takePending(item.seq); pc != nil {
+				pc.respCh <- callResult{err: item.err}
+			}
 			continue
 		}
 		if ev.SequenceNumber != 0 {

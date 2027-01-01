@@ -182,20 +182,32 @@ func TestInvalidRequest(t *testing.T) {
 
 func TestInvalidEvent(t *testing.T) {
 	for name, b := range map[string][]byte{
-		"tag":                 {0},
-		"truncated":           {0xca, 6, 3, 0},
-		"wrong wire type":     {0xc8, 6, 1},
-		"invalid text":        {0x9a, 6, 3, 10, 1, 255},
-		"nested":              {0xca, 6, 1, 0xff},
-		"two replies":         {0xca, 6, 0, 0xd2, 6, 0},
-		"two sequences":       {8, 1, 8, 2, 0xca, 6, 0},
-		"many empty children": protowire.AppendBytes([]byte{0xda, 6}, bytes.Repeat([]byte{10, 0}, 1<<16)),
+		"tag":             {0},
+		"truncated":       {0xca, 6, 3, 0},
+		"wrong wire type": {0xc8, 6, 1},
+		"invalid text":    {0x9a, 6, 3, 10, 1, 255},
+		"nested":          {0xca, 6, 1, 0xff},
+		"two replies":     {0xca, 6, 0, 0xd2, 6, 0},
+		"two sequences":   {8, 1, 8, 2, 0xca, 6, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if ev, err := bazeldebug.UnmarshalDebugEvent(b); ev != nil || !errors.Is(err, bazeldebug.ErrMalformedMessage) {
 				t.Fatalf("got %+v, %v", ev, err)
 			}
 		})
+	}
+}
+
+// A well formed event that exceeds the decoding budget is not malformed.
+func TestTooManyNestedMessages(t *testing.T) {
+	b := protowire.AppendBytes([]byte{8, 7, 0xda, 6}, bytes.Repeat([]byte{10, 0}, 1<<16))
+	ev, err := bazeldebug.UnmarshalDebugEvent(b)
+	var big *bazeldebug.OversizedEventError
+	if ev != nil || !errors.As(err, &big) || big.SequenceNumber != 7 {
+		t.Fatalf("got %+v, %v", ev, err)
+	}
+	if !errors.Is(err, bazeldebug.ErrTooManyMessages) || errors.Is(err, bazeldebug.ErrMalformedMessage) {
+		t.Fatalf("error = %v", err)
 	}
 }
 
