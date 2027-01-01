@@ -353,11 +353,6 @@ func (r *PathResolver) prepareObservation(serverPath string) (outputBaseSnapshot
 		return outputBaseSnapshot{}, false
 	}
 	clean := filepath.Clean(serverPath)
-	base, rest, found := strings.Cut(clean, "/external/")
-	repo, _, hasFile := strings.Cut(rest, "/")
-	if !found || base == "" || !hasFile {
-		return outputBaseSnapshot{}, false
-	}
 	// A package named external inside the workspace is not evidence of
 	// Bazel's output base. Compare the parent, not an override's symlink target.
 	if _, ok := matchSubpath(clean, r.wsLexical); ok {
@@ -366,13 +361,36 @@ func (r *PathResolver) prepareObservation(serverPath string) (outputBaseSnapshot
 	if _, ok := matchSubpath(clean, r.wsResolved); ok {
 		return outputBaseSnapshot{}, false
 	}
-	if _, ok := matchSubpath(evalSymlinksBestEffort(base), r.wsResolved); ok {
+	// The output base may itself lie under a directory named external, so try
+	// each occurrence, outermost first.
+	const sep = "/external/"
+	for from := 0; ; {
+		i := strings.Index(clean[from:], sep)
+		if i < 0 {
+			return outputBaseSnapshot{}, false
+		}
+		i += from
+		from = i + len(sep) - 1 // the next match may start at this slash
+		if next, ok := r.confirmOutputBase(clean[:i], clean[i+len(sep):]); ok {
+			return next, true
+		}
+	}
+}
+
+// confirmOutputBase accepts base if it is a locally visible output base holding
+// the repository that rest, the path below <base>/external, starts with.
+func (r *PathResolver) confirmOutputBase(base, rest string) (outputBaseSnapshot, bool) {
+	repo, _, hasFile := strings.Cut(rest, "/")
+	if base == "" || !hasFile {
 		return outputBaseSnapshot{}, false
 	}
 	// A path alone cannot distinguish Bazel from an unrelated vendor
 	// tree. Only confirm a locally visible output base with an execroot
 	// and the named repository. Remote layouts need an explicit mapping.
 	if info, err := os.Stat(filepath.Join(base, "execroot")); err != nil || !info.IsDir() {
+		return outputBaseSnapshot{}, false
+	}
+	if _, ok := matchSubpath(evalSymlinksBestEffort(base), r.wsResolved); ok {
 		return outputBaseSnapshot{}, false
 	}
 	next := loadOutputBase(base)
