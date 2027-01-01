@@ -33,8 +33,9 @@ type externalRepoEntry struct {
 // candidate paths (and vice versa) across explicit rules, main-workspace
 // lexical/symlinked paths, and dynamic <output_base>/external/* Bzlmod repos.
 type PathResolver struct {
-	mu     sync.RWMutex
-	scanID uint64 // invalidates in-flight scans when a new scan or base supersedes them
+	mu       sync.RWMutex
+	scanID   uint64 // invalidates in-flight scans when a new scan or base supersedes them
+	revision uint64 // invalidates prepared observations when mapping state changes
 
 	wsLexical  string
 	wsResolved string
@@ -207,6 +208,7 @@ func (r *PathResolver) OutputBase() (string, bool) {
 func (r *PathResolver) ScanExternalRepos() error {
 	r.mu.Lock()
 	r.scanID++
+	r.revision++
 	id, outLex, outRes := r.scanID, r.outputBase, r.outputBaseResolved
 	r.mu.Unlock()
 
@@ -215,6 +217,7 @@ func (r *PathResolver) ScanExternalRepos() error {
 	if id == r.scanID {
 		// Missing or unreadable directories must also retire old mappings.
 		r.externals = scanned
+		r.revision++
 	}
 	r.mu.Unlock()
 	return err
@@ -325,24 +328,31 @@ func (r *PathResolver) previewOutputBase(next outputBaseSnapshot) *PathResolver 
 func (r *PathResolver) installOutputBase(next outputBaseSnapshot, observed bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	changed, _ := r.installOutputBaseLocked(next, observed)
+	return changed
+}
+
+func (r *PathResolver) installOutputBaseLocked(next outputBaseSnapshot, observed bool) (changed, accepted bool) {
 	// A concurrent observation or explicit update may have pinned the base
 	// while the filesystem scan was running.
 	if observed && r.outputBase != "" && !r.outputBaseProvisional {
-		return false
+		return false, false
 	}
 	if observed && r.outputBaseResolved == next.resolved {
 		// A matching observation confirms the existing lexical path. Do not
 		// overwrite a concurrent refresh of this same base's repositories.
 		r.outputBaseProvisional = false
-		return false
+		r.revision++
+		return false, true
 	}
-	changed := r.outputBase != next.lexical || r.outputBaseResolved != next.resolved
+	changed = r.outputBase != next.lexical || r.outputBaseResolved != next.resolved
 	r.scanID++
+	r.revision++
 	r.outputBase = next.lexical
 	r.outputBaseResolved = next.resolved
 	r.outputBaseProvisional = false
 	r.externals = next.externals
-	return changed
+	return changed, true
 }
 
 func (r *PathResolver) prepareObservation(serverPath string) (outputBaseSnapshot, bool) {
@@ -403,6 +413,69 @@ func (r *PathResolver) confirmOutputBase(base, rest string) (outputBaseSnapshot,
 		}
 	}
 	return outputBaseSnapshot{}, false
+}
+
+// SourceMappingObservation is a prepared output-base observation tied to the
+// resolver and mapping revision that produced it. It does not publish a base
+// until Commit succeeds.
+type SourceMappingObservation struct {
+	resolver *PathResolver
+	snapshot outputBaseSnapshot
+	revision uint64
+}
+
+// PrepareObservation prepares a candidate without changing the resolver. It
+// returns false when serverPath cannot establish an output base. The candidate
+// may become stale during or after this call; Commit detects competing changes.
+func (r *PathResolver) PrepareObservation(serverPath string) (*SourceMappingObservation, bool) {
+	r.mu.RLock()
+	revision := r.revision
+	lexical, resolved := r.outputBase, r.outputBaseResolved
+	r.mu.RUnlock()
+	snapshot, ok := r.prepareObservation(serverPath)
+	if !ok {
+		return nil, false
+	}
+	// Keep the configured spelling when a physical path confirms an alias.
+	// Build the same candidate directories for preview and publication.
+	if snapshot.resolved == resolved && snapshot.lexical != lexical {
+		rest, ok := matchSubpath(filepath.Clean(serverPath), filepath.Join(snapshot.lexical, "external"))
+		if !ok {
+			return nil, false
+		}
+		snapshot, ok = r.confirmOutputBase(lexical, rest)
+		if !ok || snapshot.resolved != resolved {
+			return nil, false
+		}
+	}
+	return &SourceMappingObservation{resolver: r, snapshot: snapshot, revision: revision}, true
+}
+
+// Preview returns a resolver using the candidate without publishing it. Its
+// result is a snapshot and does not establish that the candidate is current.
+func (o *SourceMappingObservation) Preview() *PathResolver {
+	return o.resolver.previewOutputBase(o.snapshot)
+}
+
+// OutputBase returns the candidate's lexical output-base path.
+func (o *SourceMappingObservation) OutputBase() string { return o.snapshot.lexical }
+
+// Commit publishes the candidate if no competing resolver update occurred.
+// accepted is false for a stale or already committed candidate. changed is
+// false when an accepted observation confirms the existing provisional base.
+// In that case the repository mappings are still refreshed.
+// A caller with its own state, such as a paused thread, must recheck that state
+// and call Commit under the same caller-owned lock.
+func (o *SourceMappingObservation) Commit() (changed, accepted bool) {
+	r := o.resolver
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.revision != o.revision {
+		return false, false
+	}
+	// The revision check excludes a newer scan or explicit update. Publish
+	// exactly the previewed repositories even when confirming the same base.
+	return r.installOutputBaseLocked(o.snapshot, false)
 }
 
 // ObserveServerPath can recover an unknown or provisional output base from
@@ -690,6 +763,17 @@ func (r *PathResolver) sourceRoot(serverPath string) (dir, name string) {
 		}
 	}
 	return dir, name
+}
+
+// SourceRoot maps a server path to an editor-authorized absolute root and a
+// local relative name. Empty results mean no root authorizes the path. This
+// is a mapping, not an open or an identity check: use rooted I/O and validate
+// the opened file when accessing its contents.
+func (r *PathResolver) SourceRoot(serverPath string) (root, relative string) {
+	if serverPath == "" || IsSyntheticPath(serverPath) {
+		return "", ""
+	}
+	return r.sourceRoot(serverPath)
 }
 
 // ToClientSource checks for a regular file inside an editor-provided

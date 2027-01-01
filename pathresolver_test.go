@@ -372,3 +372,210 @@ func TestOutputBaseIsOutermostConfirmed(t *testing.T) {
 		t.Fatalf("ObserveServerPath = (%q, %v), want %q", got, changed, base)
 	}
 }
+
+func TestPreparedObservationContract(t *testing.T) {
+	base := t.TempDir()
+	makeOutputTree(t, base, "pkg")
+	path := filepath.Join(base, "external", "pkg", "rules.bzl")
+	t.Run("preview and commit", func(t *testing.T) {
+		r := NewPathResolver(PathResolverConfig{})
+		o, ok := r.PrepareObservation(path)
+		if !ok {
+			t.Fatal("observation unavailable")
+		}
+		if o.OutputBase() != base {
+			t.Fatalf("candidate base = %q", o.OutputBase())
+		}
+		if got, _ := o.Preview().OutputBase(); got != base {
+			t.Fatalf("preview base = %q", got)
+		}
+		if got, _ := r.OutputBase(); got != "" {
+			t.Fatalf("preview published %q", got)
+		}
+		if changed, accepted := o.Commit(); !changed || !accepted {
+			t.Fatalf("commit = (%v, %v)", changed, accepted)
+		}
+		if got, provisional := r.OutputBase(); got != base || provisional {
+			t.Fatalf("committed base = (%q, %v)", got, provisional)
+		}
+		if changed, accepted := o.Commit(); changed || accepted {
+			t.Fatalf("reused candidate = (%v, %v)", changed, accepted)
+		}
+	})
+	t.Run("explicit update wins", func(t *testing.T) {
+		r := NewPathResolver(PathResolverConfig{})
+		o, ok := r.PrepareObservation(path)
+		if !ok {
+			t.Fatal("observation unavailable")
+		}
+		pinned := t.TempDir()
+		r.UpdateOutputBase(pinned)
+		if changed, accepted := o.Commit(); changed || accepted {
+			t.Fatalf("stale commit = (%v, %v)", changed, accepted)
+		}
+		if got, provisional := r.OutputBase(); got != pinned || provisional {
+			t.Fatalf("lost explicit base: %q, %v", got, provisional)
+		}
+	})
+	t.Run("competing scan invalidates", func(t *testing.T) {
+		r := NewPathResolver(PathResolverConfig{})
+		o, ok := r.PrepareObservation(path)
+		if !ok {
+			t.Fatal("observation unavailable")
+		}
+		if err := r.ScanExternalRepos(); err != nil {
+			t.Fatal(err)
+		}
+		if changed, accepted := o.Commit(); changed || accepted {
+			t.Fatalf("stale commit = (%v, %v)", changed, accepted)
+		}
+		if got, _ := r.OutputBase(); got != "" {
+			t.Fatalf("stale scan result published %q", got)
+		}
+	})
+	t.Run("invalid input", func(t *testing.T) {
+		r := NewPathResolver(PathResolverConfig{})
+		for _, p := range []string{"", "relative/external/pkg/rules.bzl", "<builtin>", filepath.Join(t.TempDir(), "external", "pkg", "x.bzl")} {
+			if _, ok := r.PrepareObservation(p); ok {
+				t.Errorf("accepted %q", p)
+			}
+		}
+	})
+	t.Run("matching provisional base", func(t *testing.T) {
+		r := NewPathResolver(PathResolverConfig{OutputBase: base, OutputBaseProvisional: true})
+		first, ok := r.PrepareObservation(path)
+		if !ok {
+			t.Fatal("first observation unavailable")
+		}
+		second, ok := r.PrepareObservation(path)
+		if !ok {
+			t.Fatal("second observation unavailable")
+		}
+		if changed, accepted := first.Commit(); changed || !accepted {
+			t.Fatalf("confirmation = (%v, %v)", changed, accepted)
+		}
+		if changed, accepted := second.Commit(); changed || accepted {
+			t.Fatalf("old confirmation = (%v, %v)", changed, accepted)
+		}
+		if got, provisional := r.OutputBase(); got != base || provisional {
+			t.Fatalf("base = %q, %v", got, provisional)
+		}
+	})
+}
+
+func TestSourceRootContract(t *testing.T) {
+	ws := t.TempDir()
+	other := t.TempDir()
+	r := NewPathResolver(PathResolverConfig{WorkspaceRoot: ws})
+	dir, name := r.SourceRoot(filepath.Join(ws, "dir", "file.bzl"))
+	if dir != ws || name != filepath.Join("dir", "file.bzl") {
+		t.Fatalf("source root = %q, %q", dir, name)
+	}
+	for _, p := range []string{filepath.Join(other, "file.bzl"), "<builtin>", "relative.bzl"} {
+		if root, name := r.SourceRoot(p); root != "" || name != "" {
+			t.Errorf("unauthorized %q = %q, %q", p, root, name)
+		}
+	}
+}
+
+func TestPreparedObservationsConcurrentCommit(t *testing.T) {
+	base := t.TempDir()
+	makeOutputTree(t, base, "pkg")
+	r := NewPathResolver(PathResolverConfig{})
+	path := filepath.Join(base, "external", "pkg", "file.bzl")
+	a, ok := r.PrepareObservation(path)
+	if !ok {
+		t.Fatal("first preparation failed")
+	}
+	b, ok := r.PrepareObservation(path)
+	if !ok {
+		t.Fatal("second preparation failed")
+	}
+	start := make(chan struct{})
+	results := make(chan bool, 2)
+	for _, o := range []*SourceMappingObservation{a, b} {
+		go func() { <-start; _, accepted := o.Commit(); results <- accepted }()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first == second {
+		t.Fatalf("expected exactly one accepted commit, got %v and %v", first, second)
+	}
+	if got, provisional := r.OutputBase(); got != base || provisional {
+		t.Fatalf("base = %q, %v", got, provisional)
+	}
+}
+
+func TestPreparedPreviewResolvesAuthorizedExternalSource(t *testing.T) {
+	ws := t.TempDir()
+	base := t.TempDir()
+	repo := filepath.Join(ws, "dep")
+	if err := os.Mkdir(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{filepath.Join(base, "execroot"), filepath.Join(base, "external")} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(repo, filepath.Join(base, "external", "pkg")); err != nil {
+		t.Fatal(err)
+	}
+	r := NewPathResolver(PathResolverConfig{WorkspaceRoot: ws})
+	path := filepath.Join(base, "external", "pkg", "file.bzl")
+	observation, ok := r.PrepareObservation(path)
+	if !ok {
+		t.Fatal("preparation failed")
+	}
+	root, name := observation.Preview().SourceRoot(path)
+	if root != ws || name != filepath.Join("dep", "file.bzl") {
+		t.Fatalf("preview source = %q, %q", root, name)
+	}
+	if root, _ := r.SourceRoot(path); root != "" {
+		t.Fatalf("preview changed original resolver: %q", root)
+	}
+}
+
+func TestConfirmationPublishesPreviewedRepositories(t *testing.T) {
+	base := evalSymlinksBestEffort(t.TempDir())
+	ws := evalSymlinksBestEffort(t.TempDir())
+	alias := filepath.Join(t.TempDir(), "output")
+	if err := os.Symlink(base, alias); err != nil {
+		t.Fatal(err)
+	}
+	makeOutputTree(t, base, "unrelated")
+	dep := filepath.Join(ws, "dep")
+	if err := os.Mkdir(dep, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := NewPathResolver(PathResolverConfig{WorkspaceRoot: ws, OutputBase: alias, OutputBaseProvisional: true})
+	if err := os.Symlink(dep, filepath.Join(base, "external", "pkg")); err != nil {
+		t.Fatal(err)
+	}
+	server := filepath.Join(base, "external", "pkg", "file.bzl")
+	local := filepath.Join(dep, "file.bzl")
+	o, ok := r.PrepareObservation(server)
+	if !ok {
+		t.Fatal("expected an observation")
+	}
+	preview := o.Preview()
+	if root, rel := preview.SourceRoot(server); root != ws || rel != "dep/file.bzl" {
+		t.Fatalf("preview root = %q, relative = %q", root, rel)
+	}
+	if root, _ := r.SourceRoot(server); root != "" {
+		t.Fatal("preview published before confirmation")
+	}
+	if changed, accepted := o.Commit(); changed || !accepted {
+		t.Fatalf("confirmation = (%v, %v)", changed, accepted)
+	}
+	if root, rel := r.SourceRoot(server); root != ws || rel != "dep/file.bzl" {
+		t.Errorf("published root = %q, relative = %q", root, rel)
+	}
+	if base, provisional := r.OutputBase(); base != alias || provisional || o.OutputBase() != alias {
+		t.Errorf("base = %q, provisional = %v, candidate = %q", base, provisional, o.OutputBase())
+	}
+	got := r.ToServerCandidates(local)
+	if !slices.Equal(got, preview.ToServerCandidates(local)) || !slices.Contains(got, server) || !slices.Contains(got, filepath.Join(alias, "external", "pkg", "file.bzl")) {
+		t.Errorf("candidate mismatch: committed %v, preview %v", got, preview.ToServerCandidates(local))
+	}
+}
