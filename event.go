@@ -125,6 +125,8 @@ func UnmarshalDebugEvent(b []byte) (*DebugEvent, error) {
 			}
 		}
 	})
+	// The sequence number is zero here unless it preceded the payload, as
+	// protobuf serializers write it.
 	if errors.Is(d.err, ErrTooManyMessages) {
 		return nil, &OversizedEventError{SequenceNumber: ev.SequenceNumber}
 	}

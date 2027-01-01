@@ -449,8 +449,10 @@ func (c *Client) readLoop() {
 			// A reply that is too large to decode fails its own call; the
 			// stream is still framed. Any other failure ends the session.
 			var big *OversizedEventError
-			if errors.As(err, &big) && c.answersCall(big.SequenceNumber) {
-				if !c.enqueue(wireEvent{seq: big.SequenceNumber, err: err}) {
+			if errors.As(err, &big) && c.isCallReply(big.SequenceNumber) {
+				// While detaching nobody waits for it, and the teardown
+				// acknowledgements are still to come.
+				if c.detachSeq.Load() == 0 && !c.enqueue(wireEvent{seq: big.SequenceNumber, err: err}) {
 					return
 				}
 				continue
@@ -509,10 +511,10 @@ func (c *Client) readLoop() {
 	}
 }
 
-// answersCall reports whether seq belongs to a request made by a caller, as
+// isCallReply reports whether seq belongs to a request made by a caller, as
 // opposed to an unsolicited event or one of the teardown requests.
-func (c *Client) answersCall(seq int64) bool {
-	return seq != 0 && seq != c.clearSeq.Load() && seq != c.detachSeq.Load() && c.detachSeq.Load() == 0
+func (c *Client) isCallReply(seq int64) bool {
+	return seq != 0 && seq != c.clearSeq.Load() && seq != c.detachSeq.Load()
 }
 
 // enqueue hands item to the actor. It reports false after failing the
@@ -546,6 +548,11 @@ func (c *Client) actorLoop() {
 		}
 		if item.err != nil {
 			if pc := c.takePending(item.seq); pc != nil {
+				// Only reads can be too large. Anything else leaves Bazel's
+				// state in doubt, as a reply of the wrong kind does.
+				if pc.expected != FieldListFrames && pc.expected != FieldGetChildren {
+					c.failTransport(item.err)
+				}
 				pc.respCh <- callResult{err: item.err}
 			}
 			continue

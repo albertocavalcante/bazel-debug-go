@@ -69,3 +69,59 @@ func TestOversizedEventWithoutSequenceEndsSession(t *testing.T) {
 		t.Fatal("session left open")
 	}
 }
+
+// A large reply that arrives late must not cut the release of workers short.
+func TestOversizedReplyDuringDetach(t *testing.T) {
+	c, remote := testPipe(t, ClientCallbacks{})
+	reader := bufio.NewReader(remote)
+	result := make(chan error, 1)
+	go func() {
+		_, err := c.Call(t.Context(), &DebugRequest{GetChildren: &GetChildrenRequest{ThreadID: 1, ValueID: 2}})
+		result <- err
+	}()
+	if _, err := ReadDelimitedFrame(reader); err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- c.Close(time.Second) }()
+	expectDetachRequest(t, reader, 2, 0xaa) // clear breakpoints
+	expectDetachRequest(t, reader, 3, 0xb2) // resume
+	if err := <-result; !errors.Is(err, ErrClientClosed) {
+		t.Fatalf("pending call = %v, want ErrClientClosed", err)
+	}
+
+	if err := WriteDelimitedFrame(remote, childrenReply(1)); err != nil {
+		t.Fatal(err)
+	}
+	// The client is still listening for the acknowledgements.
+	sendWire(t, remote, "0802aa0600")
+	sendWire(t, remote, "0803b20600")
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Only a read can be too large without leaving Bazel's state in doubt.
+func TestOversizedReplyToMutationEndsSession(t *testing.T) {
+	c, remote := testPipe(t, ClientCallbacks{})
+	reader := bufio.NewReader(remote)
+	result := make(chan error, 1)
+	go func() {
+		_, err := c.Call(t.Context(), &DebugRequest{SetBreakpoints: &SetBreakpointsRequest{}})
+		result <- err
+	}()
+	if _, err := ReadDelimitedFrame(reader); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteDelimitedFrame(remote, childrenReply(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; !errors.Is(err, ErrTooManyMessages) {
+		t.Fatalf("error = %v", err)
+	}
+	select {
+	case <-c.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("session left open")
+	}
+}
