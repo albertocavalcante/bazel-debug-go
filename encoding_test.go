@@ -28,17 +28,22 @@ func TestRequestStringsUseBazelEncoding(t *testing.T) {
 		}}}},
 		{Evaluate: &bazeldebug.EvaluateRequest{ThreadID: 1, Statement: expr}},
 	}
-	// The plain path is sent too, for servers that convert strings themselves.
-	want := [][]string{{latin1(path), path, latin1(expr)}, {latin1(expr)}}
+	// The plain path is sent too, with the plain condition, for servers that
+	// convert strings themselves.
+	want := [][]string{{latin1(path), latin1(expr), path, expr}, {latin1(expr)}}
 	for i, req := range reqs {
 		b, err := bazeldebug.MarshalDebugRequest(req)
 		if err != nil {
 			t.Fatal(err)
 		}
+		// In order: each path is followed by its own condition.
+		rest := b
 		for _, s := range want[i] {
-			if !bytes.Contains(b, []byte(s)) {
-				t.Errorf("request %d does not carry %q: %q", i, s, b)
+			_, after, found := bytes.Cut(rest, []byte(s))
+			if !found {
+				t.Fatalf("request %d does not carry %q in order: %q", i, s, b)
 			}
+			rest = after
 		}
 	}
 }

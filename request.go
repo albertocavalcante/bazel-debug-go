@@ -106,11 +106,12 @@ func marshalSetBreakpointsRequest(r *SetBreakpointsRequest) ([]byte, error) {
 			return nil, fmt.Errorf("%w: invalid breakpoint encoding", ErrMalformedMessage)
 		}
 		sent := toBazelString(path)
-		b = appendBytesField(b, 1, marshalProtoBreakpoint(&bp, sent))
+		b = appendBytesField(b, 1, marshalProtoBreakpoint(&bp, sent, toBazelString(bp.Expression)))
 		// A server that converts strings itself matches only the plain path.
-		// Bazel compares paths exactly, so the other entry never matches.
+		// Bazel compares paths exactly, so the other entry never matches, and
+		// this one carries the plain condition too.
 		if sent != path {
-			b = appendBytesField(b, 1, marshalProtoBreakpoint(&bp, path))
+			b = appendBytesField(b, 1, marshalProtoBreakpoint(&bp, path, bp.Expression))
 		}
 	}
 	return b, nil
@@ -157,11 +158,11 @@ func marshalProtoLocation(l *ProtoLocation, path string) []byte {
 	return b
 }
 
-func marshalProtoBreakpoint(bp *ProtoBreakpoint, path string) []byte {
+func marshalProtoBreakpoint(bp *ProtoBreakpoint, path, expression string) []byte {
 	var b []byte
 	if bp.Location != nil {
 		b = appendBytesField(b, 1, marshalProtoLocation(bp.Location, path))
 	}
-	b = appendStringField(b, 2, toBazelString(bp.Expression))
+	b = appendStringField(b, 2, expression)
 	return b
 }

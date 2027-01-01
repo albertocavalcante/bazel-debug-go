@@ -11,8 +11,9 @@ import (
 // functions convert where messages are written and read.
 //
 // Bazel's development branch converts on its side instead. Reading such a server
-// still works, and breakpoints are sent in both spellings, but non-ASCII text in
-// expressions and statements reaches it encoded twice.
+// still works, and breakpoints are sent in both spellings. Non-ASCII text in
+// evaluate statements, and in conditions of breakpoints on ASCII paths, still
+// reaches it encoded twice.
 
 // toBazelString spells each byte of s as one character.
 func toBazelString(s string) string {
