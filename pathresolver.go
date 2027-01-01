@@ -384,13 +384,13 @@ func (r *PathResolver) confirmOutputBase(base, rest string) (outputBaseSnapshot,
 	if base == "" || !hasFile {
 		return outputBaseSnapshot{}, false
 	}
-	if _, ok := matchSubpath(evalSymlinksBestEffort(base), r.wsResolved); ok {
-		return outputBaseSnapshot{}, false
-	}
 	// A path alone cannot distinguish Bazel from an unrelated vendor
 	// tree. Only confirm a locally visible output base with an execroot
 	// and the named repository. Remote layouts need an explicit mapping.
 	if info, err := os.Stat(filepath.Join(base, "execroot")); err != nil || !info.IsDir() {
+		return outputBaseSnapshot{}, false
+	}
+	if _, ok := matchSubpath(evalSymlinksBestEffort(base), r.wsResolved); ok {
 		return outputBaseSnapshot{}, false
 	}
 	next := loadOutputBase(base)

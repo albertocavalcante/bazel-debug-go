@@ -359,3 +359,16 @@ func TestOutputBaseUnderExternalDirectory(t *testing.T) {
 		t.Fatalf("ObserveServerPath = (%q, %v), want %q", got, changed, base)
 	}
 }
+
+// A repository may itself hold a tree that looks like an output base.
+func TestOutputBaseIsOutermostConfirmed(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "ob")
+	makeOutputTree(t, base, "rules_go+")
+	inner := filepath.Join(base, "external", "rules_go+")
+	makeOutputTree(t, inner, "dep+")
+	r := NewPathResolver(PathResolverConfig{})
+	got, changed := r.ObserveServerPath(filepath.Join(inner, "external", "dep+", "def.bzl"))
+	if !changed || got != base {
+		t.Fatalf("ObserveServerPath = (%q, %v), want %q", got, changed, base)
+	}
+}
